@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amigo Secreto – Natal</title>
+<style>
+  :root{--bg:#fff8f0;--card:#fff;--red:#b3202a;--green:#1f6b45;--text:#2b2b2b;--muted:#6b6b6b;--line:#eadfd3}
+  @media (prefers-color-scheme:dark){:root{--bg:#1b1412;--card:#262019;--text:#f3ebe3;--muted:#b3a89c;--line:#3a3028;--red:#e0525c;--green:#4fb583}}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+  main{max-width:640px;margin:0 auto;padding:32px 16px 48px}
+  h1{text-align:center;color:var(--red);font-size:1.8rem;margin:0 0 4px}
+  .sub{text-align:center;color:var(--muted);margin:0 0 24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:20px}
+  label{font-weight:600;display:block;margin:12px 0 6px}
+  label:first-child{margin-top:0}
+  input,select{width:100%;padding:12px;font-size:1rem;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
+  .dica{font-size:.85rem;color:var(--muted);margin-top:6px}
+  button{width:100%;margin-top:16px;padding:14px;font-size:1.05rem;font-weight:700;color:#fff;background:var(--red);border:0;border-radius:8px;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  #msg{margin-top:12px;font-size:.95rem}
+  .err{color:var(--red)}
+  .warn{background:#fff3cd;color:#5c4400;border-radius:8px;padding:10px;font-size:.85rem;margin-bottom:16px}
+  #resultado{text-align:center;display:none;border:2px solid var(--green)}
+  #resultado .nome{font-size:1.9rem;font-weight:800;color:var(--green);margin:6px 0}
+  h2{font-size:1.15rem;margin:0 0 12px}
+  ul{list-style:none;padding:0;margin:0}
+  li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+  li:last-child{border-bottom:0}
+  .ok{color:var(--green);font-weight:600}
+  .espera{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎅 Amigo Secreto</h1>
+  <p class="sub">Confraternização de Natal da turma</p>
+
+  <div id="aviso" class="warn" hidden>
+    ⚠️ Modo de teste: o Firebase ainda não foi configurado, então os dados ficam salvos só neste navegador.
+  </div>
+
+  <section class="card">
+    <label for="nome">Quem é você?</label>
+    <select id="nome"></select>
+
+    <label for="senha">Sua senha secreta</label>
+    <input id="senha" type="password" minlength="4" autocomplete="off" placeholder="Mínimo 4 caracteres">
+    <div class="dica" id="dica">Escolha uma senha e guarde-a: é ela que protege o seu resultado e não dá para recuperá-la.</div>
+
+    <button id="btn">🎁 Sortear meu amigo secreto</button>
+    <div id="msg"></div>
+  </section>
+
+  <section class="card" id="resultado">
+    <div>Seu amigo secreto é</div>
+    <div class="nome" id="resNome"></div>
+    <div class="dica">Não conte para ninguém! 🤫</div>
+  </section>
+
+  <section class="card">
+    <h2>Quem já sorteou (<span id="cont">0</span>/<span id="total">0</span>)</h2>
+    <ul id="lista"></ul>
+  </section>
+</main>
+
+<script>
+// ============ CONFIGURAÇÃO ============
+// Mesmo endereço do Firebase usado no sorteio de pratos. Ex.: ""
+const FIREBASE_URL = "https://amigosecreto-88b22-default-rtdb.firebaseio.com/";
+
+// Lista de participantes. Depois que o sorteio começar, NÃO mude a ordem nem remova nomes.
+const PARTICIPANTES = [
+  "Luana", "Hugo", "Kacio", "Marilia", "Jeferson", "Suely", "Diosinho", "Ana Luiza", "Alice", "Soares", "Elisabete", "Gutiana", "Junior", "Lizandra", "Carla", "Sidy", "Lethicia","Shopia" 
+];
+
+// Pares que NÃO podem se tirar (ex.: casais). Funciona nos dois sentidos.
+const NAO_SE_TIRAM = [
+  ["Luana", "Hugo"], ["Kacio", "Marilia"], ["Jeferson", "Suely"], ["Diosinho", "Ana Luiza"], ["Soares", "Elisabete"],  ["Junior", "Lizandra"],  ["Carla", "Sidy"], ["Lethicia","Shopia"]
+];
+// ======================================
+
+const $ = id => document.getElementById(id);
+const N = PARTICIPANTES.length, TODOS = PARTICIPANTES.map((_, i) => i);
+const BLOQ = new Set();
+NAO_SE_TIRAM.forEach(([a, b]) => {
+  const i = PARTICIPANTES.indexOf(a), j = PARTICIPANTES.indexOf(b);
+  if (i >= 0 && j >= 0) { BLOQ.add(i + "-" + j); BLOQ.add(j + "-" + i); }
+});
+const permitido = (g, r) => g !== r && !BLOQ.has(g + "-" + r);
+
+const usaFirebase = !!FIREBASE_URL, LOCAL_KEY = "amigo_secreto_dados";
+if (!usaFirebase) $("aviso").hidden = false;
+
+// ---------- Criptografia (AES-GCM, chave derivada da senha com PBKDF2) ----------
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = u => btoa(String.fromCharCode(...u));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function derivar(senha, salt) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(senha), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 200000, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function cifrar(texto, senha) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const c = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await derivar(senha, salt), enc.encode(texto));
+  return { salt: b64(salt), iv: b64(iv), dados: b64(new Uint8Array(c)) };
+}
+async function decifrar(reg, senha) {
+  const p = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(reg.iv) },
+    await derivar(senha, unb64(reg.salt)), unb64(reg.dados));
+  return dec.decode(p);
+}
+
+// ---------- Banco de dados ----------
+// Estrutura: amigo/sorteados/p{quem sorteou} = {salt, iv, dados}  (resultado cifrado)
+//            amigo/tirados/p{quem foi tirado} = true               (só marca que já foi escolhido)
+async function carregar() {
+  let d;
+  if (usaFirebase) {
+    const r = await fetch(`${FIREBASE_URL}/amigo.json`);
+    if (!r.ok) throw new Error();
+    d = await r.json();
+  } else {
+    try { d = JSON.parse(localStorage.getItem(LOCAL_KEY)); } catch { d = null; }
+  }
+  d = d || {};
+  return { sorteados: d.sorteados || {}, tirados: d.tirados || {} };
+}
+// Grava somente se ainda não existir
+async function gravar(tipo, chave, valor) {
+  if (usaFirebase) {
+    const r = await fetch(`${FIREBASE_URL}/amigo/${tipo}/${chave}.json`,
+      { method: "PUT", headers: { "if-match": "null_etag" }, body: JSON.stringify(valor) });
+    if ([401, 403, 412].includes(r.status)) return false;
+    if (!r.ok) throw new Error();
+    return true;
+  }
+  const d = await carregar();
+  if (d[tipo][chave]) return false;
+  d[tipo][chave] = valor;
+  localStorage.setItem(LOCAL_KEY, JSON.stringify(d));
+  return true;
+}
+
+// ---------- Garante que sempre sobra uma combinação válida (pareamento perfeito) ----------
+function viavel(givers, receivers) {
+  const par = {};
+  const tenta = (g, vis) => {
+    for (const r of receivers) {
+      if (!permitido(g, r) || vis.has(r)) continue;
+      vis.add(r);
+      if (par[r] === undefined || tenta(par[r], vis)) { par[r] = g; return true; }
+    }
+    return false;
+  };
+  return givers.every(g => tenta(g, new Set()));
+}
+const embaralhar = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// ---------- Interface ----------
+const erro = t => { $("msg").className = "err"; $("msg").textContent = t; };
+PARTICIPANTES.forEach((p, i) => { const o = document.createElement("option"); o.value = i; o.textContent = p; $("nome").appendChild(o); });
+$("total").textContent = N;
+
+function render(d) {
+  const ul = $("lista"); ul.innerHTML = "";
+  let n = 0;
+  PARTICIPANTES.forEach((p, i) => {
+    const feito = !!d.sorteados["p" + i]; if (feito) n++;
+    const li = document.createElement("li"), a = document.createElement("span"), b = document.createElement("span");
+    a.textContent = p; b.textContent = feito ? "✅ já sorteou" : "⏳ aguardando"; b.className = feito ? "ok" : "espera";
+    li.append(a, b); ul.appendChild(li);
+  });
+  $("cont").textContent = n;
+}
+let estado = { sorteados: {}, tirados: {} };
+function atualizarBotao() {
+  const ja = !!estado.sorteados["p" + $("nome").value];
+  $("btn").textContent = ja ? "🔓 Ver meu amigo secreto" : "🎁 Sortear meu amigo secreto";
+  $("dica").textContent = ja ? "Digite a senha que você escolheu ao sortear."
+    : "Escolha uma senha e guarde-a: é ela que protege o seu resultado e não dá para recuperá-la.";
+}
+async function atualizar() {
+  try { estado = await carregar(); render(estado); atualizarBotao(); }
+  catch { erro("Não foi possível carregar os dados. Recarregue a página."); }
+}
+function mostrar(nome) { $("resNome").textContent = nome; $("resultado").style.display = "block"; $("resultado").scrollIntoView({ behavior: "smooth" }); }
+
+$("nome").addEventListener("change", () => { $("msg").textContent = ""; $("resultado").style.display = "none"; atualizarBotao(); });
+
+$("btn").addEventListener("click", async () => {
+  const me = +$("nome").value, senha = $("senha").value;
+  $("msg").textContent = ""; $("resultado").style.display = "none";
+  if (senha.length < 4) return erro("A senha precisa ter pelo menos 4 caracteres.");
+  $("btn").disabled = true;
+  try {
+    estado = await carregar();
+    const meuReg = estado.sorteados["p" + me];
+
+    if (meuReg) { // já sorteou: só revela
+      try { mostrar(PARTICIPANTES[+await decifrar(meuReg, senha)]); }
+      catch { erro("Senha incorreta."); }
+      render(estado); return;
+    }
+
+    const livres = TODOS.filter(i => !estado.tirados["p" + i]);
+    const faltam = TODOS.filter(i => i !== me && !estado.sorteados["p" + i]);
+    const candidatos = embaralhar(livres.filter(r => permitido(me, r) &&
+      viavel(faltam, livres.filter(x => x !== r))));
+    if (!candidatos.length) return erro("Não há combinação possível. Avise o organizador.");
+
+    for (const r of candidatos) {
+      if (!(await gravar("tirados", "p" + r, true))) continue; // alguém pegou antes: tenta outro
+      const reg = await cifrar(String(r), senha);
+      if (!(await gravar("sorteados", "p" + me, reg))) return erro("Você já sorteou. Use sua senha para ver o resultado.");
+      mostrar(PARTICIPANTES[r]);
+      $("senha").value = "";
+      await atualizar();
+      return;
+    }
+    erro("Não foi possível sortear agora. Tente novamente.");
+  } catch { erro("Erro ao sortear. Tente novamente."); }
+  finally { $("btn").disabled = false; }
+});
+
+atualizar();
+setInterval(atualizar, 20000);
+</script>
+</body>
+</html>
